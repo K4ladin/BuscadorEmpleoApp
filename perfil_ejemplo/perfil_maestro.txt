@@ -1,0 +1,19 @@
+CANDIDATO: Juan Perez
+UBICACIÓN: Avellaneda, Buenos Aires, Argentina.
+DISPONIBILIDAD: Remoto, híbrido o presencial en CABA y Zona Sur.
+
+FORMACIÓN:
+- Tecnicatura en Análisis de Sistemas (En curso).
+
+EXPERIENCIA LABORAL:
+- Empresa Ejemplo S.A. — Administrativo de Operaciones (2023 - 2025): control de stock, armado de reportes semanales en Excel y seguimiento de proveedores.
+
+HABILIDADES TÉCNICAS:
+- Excel avanzado (tablas dinámicas, buscarv/buscarx), Google Sheets, SQL básico, Python básico.
+- Idiomas: Español nativo, Inglés intermedio.
+
+PUESTOS BUSCADOS:
+- Analista de datos junior, Data Entry, Administrativo operativo, Control de stock.
+
+CRITERIOS DE DESCARTE:
+- Ventas telefónicas, call center comercial, trabajos 100% comisionales.

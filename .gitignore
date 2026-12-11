@@ -1,0 +1,19 @@
+# Entorno virtual y caché de Python
+venv/
+__pycache__/
+*.py[cod]
+
+# Carpeta con datos, CV, claves y token del usuario (NUNCA subir)
+perfil/
+
+# Credenciales OAuth de Google Cloud y archivos sueltos sensibles
+credentials.json
+token.json
+token_gmail.json
+.env
+*.pdf
+ejecucion.log
+
+build/
+dist/
+*.spec

@@ -1,0 +1,12 @@
+{
+  "nombre": "Juan Perez",
+  "puesto_buscado": "Analista de Datos / Administrativo Operativo",
+  "modalidad": "Remoto, Híbrido o Presencial",
+  "ubicacion": "CABA y Zona Sur GBA, Argentina",
+  "score_minimo": 60,
+  "limite_borradores_diarios": 10,
+  "dias_max_antiguedad": 7,
+  "gmail_label": "Ofertas",
+  "spreadsheet_id": "PEGAR_AQUI_EL_ID_DE_TU_GOOGLE_SHEET",
+  "sheet_name": "Ofertas"
+}
