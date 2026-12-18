@@ -3,7 +3,7 @@ from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
 from config import logger
 from perfil import Perfil
-
+from datetime import datetime
 
 class GestorSheets:
     def __init__(self, creds, perfil: Perfil):
@@ -95,7 +95,9 @@ class GestorSheets:
         logger.info(f"Se guardaron {len(filas_a_insertar)} ofertas nuevas en Google Sheets.")
         return len(filas_a_insertar)
 
-    def obtener_ofertas_por_estado(self, estado_buscado: str) -> list[dict]:
+    def obtener_ofertas_por_estado(
+        self, estado: str, mas_recientes_primero: bool = False
+    ) -> list[dict]:
         rango = f"{self.sheet_name}!A2:M"
         request = self.service.spreadsheets().values().get(
             spreadsheetId=self.sheet_id,
@@ -105,11 +107,13 @@ class GestorSheets:
         filas = resultado.get("values", [])
 
         ofertas = []
-        for idx, fila in enumerate(filas, start=2):
-            fila_completa = fila + [""] * (13 - len(fila))
-            estado = fila_completa[9].strip()
+        estado_objetivo = estado.strip()
 
-            if estado.lower() == estado_buscado.lower():
+        for idx, fila in enumerate(filas, start=2):
+            fila_completa = fila + [""] * max(0, 13 - len(fila))
+            estado_fila = str(fila_completa[9]).strip()
+
+            if estado_fila == estado_objetivo:
                 ofertas.append({
                     "row_num": idx,
                     "id": fila_completa[0],
@@ -126,6 +130,12 @@ class GestorSheets:
                     "fecha_postulacion": fila_completa[11],
                     "seguimiento": fila_completa[12],
                 })
+
+        if mas_recientes_primero:
+            ofertas.sort(
+                key=lambda o: (str(o.get("fecha", "")), o["row_num"]),
+                reverse=True
+            )
 
         return ofertas
 
@@ -188,7 +198,7 @@ class GestorSheets:
         self._ejecutar_con_reintentos(request)
 
 
-    def obtener_ofertas_recientes(self, limite: int = 100) -> list[dict]:
+    def obtener_ofertas_recientes(self, limite: int = 500) -> list[dict]:
         """Devuelve las últimas ofertas registradas en la planilla (de más nueva a más antigua)."""
         rango = f"{self.sheet_name}!A2:M"
         request = self.service.spreadsheets().values().get(
@@ -200,19 +210,57 @@ class GestorSheets:
 
         ofertas = []
         for idx, fila in enumerate(filas, start=2):
-            fila_completa = fila + [""] * (13 - len(fila))
+            faltantes = max(0, 13 - len(fila))
+            fila_completa = fila + [""] * faltantes
             ofertas.append({
                 "row_num": idx,
-                "id": fila_completa[0],
-                "fecha": fila_completa[1],
-                "fuente": fila_completa[2],
-                "empresa": fila_completa[3],
-                "puesto": fila_completa[4],
-                "link": fila_completa[5],
-                "score": fila_completa[8],
-                "estado": fila_completa[9],
-                "seguimiento": fila_completa[12],
+                "id": str(fila_completa[0]),
+                "fecha": str(fila_completa[1]),
+                "fuente": str(fila_completa[2]),
+                "empresa": str(fila_completa[3]),
+                "puesto": str(fila_completa[4]),
+                "link": str(fila_completa[5]),
+                "descripcion": str(fila_completa[6]),
+                "email": str(fila_completa[7]),
+                "score": str(fila_completa[8]),
+                "estado": str(fila_completa[9]),
+                "carta": str(fila_completa[10]),
+                "fecha_postulacion": str(fila_completa[11]),
+                "seguimiento": str(fila_completa[12]),
             })
 
-        ofertas.reverse()
+        ofertas.sort(key=lambda o: (str(o.get("fecha", "")), o["row_num"]), reverse=True)
         return ofertas[:limite]
+
+
+    def guardar_carta(self, row_num: int, carta: str) -> None:
+        """Guarda la carta editada en la columna K sin interpretar fórmulas ni borrar saltos de línea."""
+        request = self.service.spreadsheets().values().update(
+            spreadsheetId=self.sheet_id,
+            range=f"{self.sheet_name}!K{row_num}",
+            valueInputOption="RAW",
+            body={"values": [[carta]]}
+        )
+        self._ejecutar_con_reintentos(request)
+
+    def marcar_como_postulada(
+        self,
+        row_num: int,
+        carta: str | None = None,
+        fecha_postulacion: str | None = None
+    ) -> str:
+        """Actualiza Estado (J), Fecha postulación (L) y opcionalmente Carta (K) en una sola llamada."""
+        fecha = fecha_postulacion or datetime.now().strftime("%Y-%m-%d")
+        data = [
+            {"range": f"{self.sheet_name}!J{row_num}", "values": [["Postulada"]]},
+            {"range": f"{self.sheet_name}!L{row_num}", "values": [[fecha]]},
+        ]
+        if carta is not None:
+            data.append({"range": f"{self.sheet_name}!K{row_num}", "values": [[carta]]})
+
+        request = self.service.spreadsheets().values().batchUpdate(
+            spreadsheetId=self.sheet_id,
+            body={"valueInputOption": "RAW", "data": data}
+        )
+        self._ejecutar_con_reintentos(request)
+        return fecha

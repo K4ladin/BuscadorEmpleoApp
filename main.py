@@ -8,6 +8,7 @@ from hojas import GestorSheets
 from ia import EvaluadorIA
 from perfil import Perfil, cargar_perfil, registrar_uso_ia_hoy, ErrorPerfil
 
+
 def ejecutar_pipeline(
     perfil: Perfil,
     dry_run: bool = False,
@@ -58,7 +59,7 @@ def ejecutar_pipeline(
     if on_progreso:
         on_progreso(40, "Evaluando ofertas pendientes con IA...")
     logger.info("--- MÓDULO 2: EVALUACIÓN CON IA ---")
-    ofertas_nuevas = sheets.obtener_ofertas_por_estado("Nueva")
+    ofertas_nuevas = sheets.obtener_ofertas_por_estado("Nueva", mas_recientes_primero=True)
     lote_eval = ofertas_nuevas[:limite_eval]
 
     for idx, oferta in enumerate(lote_eval, start=1):
@@ -99,7 +100,7 @@ def ejecutar_pipeline(
     if on_progreso:
         on_progreso(70, "Redactando cartas personalizadas...")
     logger.info("--- MÓDULO 3: REDACCIÓN DE CARTAS ---")
-    ofertas_evaluadas = sheets.obtener_ofertas_por_estado("Evaluada")
+    ofertas_evaluadas = sheets.obtener_ofertas_por_estado("Evaluada", mas_recientes_primero=True)
     lote_cartas = ofertas_evaluadas[:limite_cartas]
 
     for idx, oferta in enumerate(lote_cartas, start=1):
@@ -119,7 +120,7 @@ def ejecutar_pipeline(
         on_progreso(90, "Generando borradores y verificando seguimientos...")
     logger.info("--- MÓDULO 4: BORRADORES, AVISOS Y SEGUIMIENTO ---")
     hoy_str = datetime.now().strftime("%Y-%m-%d")
-    listas = sheets.obtener_ofertas_por_estado("Lista para postular")
+    listas = sheets.obtener_ofertas_por_estado("Lista para postular", mas_recientes_primero=True)
     ofertas_portal_para_avisar = []
 
     for oferta in listas:
@@ -146,7 +147,7 @@ def ejecutar_pipeline(
                 sheets.actualizar_seguimiento(of["row_num"], nota)
         resumen["avisos_portal"] = len(ofertas_portal_para_avisar)
 
-    # Seguimiento a los 7 días
+    # Seguimiento a los 7 días (de las más antiguas a las más recientes)
     postuladas = sheets.obtener_ofertas_por_estado("Postulada")
     for oferta in postuladas:
         fecha_post_str = oferta["fecha_postulacion"].strip()

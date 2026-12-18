@@ -1,4 +1,5 @@
 import os
+import threading
 import time
 import base64
 import mimetypes
@@ -7,6 +8,7 @@ from urllib.parse import urlparse, parse_qs, unquote
 from email.message import EmailMessage
 from bs4 import BeautifulSoup
 
+from google.auth.exceptions import RefreshError
 from google.auth.transport.requests import Request
 from google.oauth2.credentials import Credentials
 from google_auth_oauthlib.flow import InstalledAppFlow
@@ -17,26 +19,80 @@ from config import CREDENTIALS_FILE, SCOPES, logger
 from perfil import Perfil
 
 
-def obtener_credenciales_google(perfil: Perfil):
-    """Autentica con OAuth 2.0 y guarda/refresca el token dentro de la carpeta del candidato."""
-    creds = None
-    if os.path.exists(perfil.token_path):
-        creds = Credentials.from_authorized_user_file(perfil.token_path, SCOPES)
+_auth_lock = threading.Lock()
 
-    if not creds or not creds.valid:
-        if creds and creds.expired and creds.refresh_token:
-            logger.info(f"[{perfil.nombre}] Refrescando token de acceso de Google...")
-            creds.refresh(Request())
-        else:
-            logger.info(f"[{perfil.nombre}] Abriendo navegador para autorizar acceso a Gmail y Google Sheets...")
-            flow = InstalledAppFlow.from_client_secrets_file(CREDENTIALS_FILE, SCOPES)
-            creds = flow.run_local_server(port=0)
 
-        with open(perfil.token_path, "w", encoding="utf-8") as token:
-            token.write(creds.to_json())
-        logger.info(f"Credenciales guardadas en '{perfil.token_path}'.")
+def _eliminar_token_si_existe(token_path: str, nombre_perfil: str) -> None:
+    """Elimina un token_gmail.json vencido o ilegible sin interrumpir el flujo."""
+    if os.path.exists(token_path):
+        try:
+            os.remove(token_path)
+            logger.info(
+                f"[{nombre_perfil}] Se eliminó el token anterior ({os.path.basename(token_path)})."
+            )
+        except OSError as err:
+            logger.warning(f"[{nombre_perfil}] No se pudo borrar {token_path}: {err}")
 
-    return creds
+
+def obtener_credenciales_google(perfil):
+    """Carga, refresca o regenera credenciales OAuth de Google para el perfil."""
+    token_path = os.path.join(perfil.carpeta, "token_gmail.json")
+
+    with _auth_lock:
+        creds = None
+
+        if os.path.exists(token_path):
+            try:
+                creds = Credentials.from_authorized_user_file(token_path, SCOPES)
+            except (ValueError, OSError) as err:
+                logger.warning(
+                    f"[{perfil.nombre}] token_gmail.json está dañado o ilegible ({err}). Se regenerará."
+                )
+                _eliminar_token_si_existe(token_path, perfil.nombre)
+                creds = None
+
+        if not creds or not creds.valid:
+            if creds and creds.expired and creds.refresh_token:
+                try:
+                    logger.info(f"[{perfil.nombre}] Refrescando token de acceso de Google...")
+                    creds.refresh(Request())
+                except RefreshError as err:
+                    if "invalid_grant" in str(err).lower():
+                        logger.warning(
+                            f"[{perfil.nombre}] Token vencido o revocado (invalid_grant). "
+                            "Borrando token_gmail.json y abriendo el navegador para re-autorizar..."
+                        )
+                        _eliminar_token_si_existe(token_path, perfil.nombre)
+                        creds = None
+                    else:
+                        raise
+            elif creds is not None:
+                # Si quedó un token guardado sin refresh_token utilizable, se descarta
+                _eliminar_token_si_existe(token_path, perfil.nombre)
+                creds = None
+
+            if not creds or not creds.valid:
+                if not os.path.exists(CREDENTIALS_FILE):
+                    raise FileNotFoundError(
+                        f"Falta el archivo '{os.path.basename(CREDENTIALS_FILE)}' en la carpeta principal del programa."
+                    )
+
+                logger.info(
+                    f"[{perfil.nombre}] Abriendo el navegador para iniciar sesión en Google..."
+                )
+                flow = InstalledAppFlow.from_client_secrets_file(CREDENTIALS_FILE, SCOPES)
+                creds = flow.run_local_server(
+                    port=0,
+                    access_type="offline",
+                    prompt="consent",
+                )
+
+            os.makedirs(perfil.carpeta, exist_ok=True)
+            with open(token_path, "w", encoding="utf-8") as token_file:
+                token_file.write(creds.to_json())
+            logger.info(f"[{perfil.nombre}] Token de Google guardado en {token_path}.")
+
+        return creds
 
 
 class LectorGmail:

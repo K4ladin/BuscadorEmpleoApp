@@ -1,8 +1,5 @@
 import os
-import re
 import json
-import math
-import time
 import queue
 import shutil
 import logging
@@ -30,234 +27,22 @@ from main import ejecutar_pipeline
 # Límite orientativo diario de referencia para mostrar alerta visual en nivel gratuito
 LIMITE_REFERENCIA_IA_DIARIO = 500
 
-# ---------------------------------------------------------------------------
-# PALETA
-# ---------------------------------------------------------------------------
-FONDO_APP = "#242424"
-FONDO_PANEL = "#1e293b"
-FONDO_OSCURO = "#0f172a"
-AZUL = "#2563eb"
-AZUL_HOVER = "#1d4ed8"
-CIAN = "#38bdf8"
-VERDE = "#4ade80"
-VERDE_BTN = "#16a34a"
-VERDE_BTN_HOVER = "#15803d"
-ROJO = "#f87171"
-AMBAR = "#fbbf24"
-GRIS_BTN = "#334155"
-GRIS_BTN_HOVER = "#475569"
-TEXTO = "#DCE4EE"
-TEXTO_SUAVE = "#94a3b8"
-BORDE = "#565B5E"
-BORDE_FOCO = "#2563eb"
+OPCIONES_FILTRO_ESTADO = [
+    "Todos",
+    "Lista para postular",
+    "Evaluada",
+    "Postulada",
+    "Nueva",
+    "Descartada",
+]
 
-COLORES_LOG = {"info": "#e2e8f0", "warning": AMBAR, "error": ROJO}
-
-# Color del texto del estado en la tabla (se busca por prefijo, sin importar mayúsculas)
-COLORES_ESTADO = {
-    "nueva": CIAN,
-    "evaluada": "#a78bfa",
-    "descartada": "#64748b",
-    "lista": AMBAR,
-    "postulada": VERDE,
-    "respuesta": "#34d399",
+ETIQUETAS_COLUMNAS = {
+    "id": "ID",
+    "puesto": "Puesto",
+    "empresa": "Empresa",
+    "score": "Score",
+    "estado": "Estado",
 }
-
-
-# ---------------------------------------------------------------------------
-# UTILIDADES DE ANIMACIÓN (todas basadas en widget.after, sin hilos extra)
-# ---------------------------------------------------------------------------
-def _hex_a_rgb(color: str):
-    color = color.lstrip("#")
-    return tuple(int(color[i:i + 2], 16) for i in (0, 2, 4))
-
-
-def mezclar_color(c1: str, c2: str, t: float) -> str:
-    """Devuelve el color intermedio entre c1 y c2 (t entre 0 y 1). Si no son hex válidos, devuelve c2."""
-    try:
-        r1, g1, b1 = _hex_a_rgb(c1)
-        r2, g2, b2 = _hex_a_rgb(c2)
-    except Exception:
-        return c2
-    t = max(0.0, min(1.0, t))
-    return "#{:02x}{:02x}{:02x}".format(
-        round(r1 + (r2 - r1) * t),
-        round(g1 + (g2 - g1) * t),
-        round(b1 + (b2 - b1) * t),
-    )
-
-
-def ease_out(t: float) -> float:
-    """Arranca rápido y frena al final (se siente natural)."""
-    return 1 - (1 - t) ** 3
-
-
-def animar(widget, duracion_ms: int, al_paso, al_terminar=None, intervalo: int = 16):
-    """Ejecuta al_paso(t) con t de 0 a 1 durante duracion_ms. Se corta sola si el widget se destruye."""
-    inicio = time.perf_counter()
-
-    def tick():
-        try:
-            if not widget.winfo_exists():
-                return
-            t = min(1.0, (time.perf_counter() - inicio) * 1000 / max(1, duracion_ms))
-            al_paso(t)
-            if t < 1.0:
-                widget.after(intervalo, tick)
-            elif al_terminar:
-                al_terminar()
-        except tk.TclError:
-            pass
-
-    tick()
-
-
-def animar_color(widget, opcion: str, desde: str, hasta: str, duracion_ms: int = 300):
-    """Transición suave de una opción de color (fg_color, text_color, border_color, progress_color...)."""
-    clave = f"_tok_{opcion}"
-    setattr(widget, clave, getattr(widget, clave, 0) + 1)
-    mi_token = getattr(widget, clave)
-
-    def paso(t):
-        if getattr(widget, clave) != mi_token:
-            return  # otra animación del mismo color tomó el control
-        widget.configure(**{opcion: mezclar_color(desde, hasta, ease_out(t))})
-
-    animar(widget, duracion_ms, paso)
-
-
-def animar_numero(label, desde: int, hasta: int, formatear, duracion_ms: int = 450):
-    """Cuenta de un número a otro dentro de un label."""
-    label._anim_num = getattr(label, "_anim_num", 0) + 1
-    mi_id = label._anim_num
-
-    def paso(t):
-        if label._anim_num != mi_id:
-            return
-        label.configure(text=formatear(round(desde + (hasta - desde) * ease_out(t))))
-
-    animar(label, duracion_ms, paso)
-
-
-def fade_in_ventana(ventana, duracion_ms: int = 280):
-    """Aparición gradual de la ventana. Si el sistema no soporta transparencia, no hace nada."""
-    try:
-        ventana.attributes("-alpha", 0.0)
-    except tk.TclError:
-        return
-
-    def paso(t):
-        try:
-            ventana.attributes("-alpha", ease_out(t))
-        except tk.TclError:
-            pass
-
-    animar(ventana, duracion_ms, paso)
-
-
-def sacudir_ventana(ventana):
-    """Pequeña sacudida horizontal para indicar un error de validación."""
-    coincidencia = re.search(r"\+(-?\d+)\+(-?\d+)$", ventana.geometry())
-    if not coincidencia:
-        return
-    x, y = int(coincidencia.group(1)), int(coincidencia.group(2))
-    desplazamientos = [0, -10, 10, -8, 8, -5, 5, -2, 2, 0]
-
-    def paso(i):
-        try:
-            if i >= len(desplazamientos) or not ventana.winfo_exists():
-                return
-            ventana.geometry(f"+{x + desplazamientos[i]}+{y}")
-            ventana.after(28, lambda: paso(i + 1))
-        except tk.TclError:
-            pass
-
-    paso(0)
-
-
-def hover_suave(boton, base: str, hover: str, duracion_ms: int = 140):
-    """Reemplaza el hover instantáneo de CTkButton por una transición de color."""
-    boton.configure(fg_color=base, hover=False)
-
-    def entrar(_e):
-        if boton.cget("state") == "disabled":
-            return
-        animar_color(boton, "fg_color", boton.cget("fg_color"), hover, duracion_ms)
-
-    def salir(_e):
-        if boton.cget("state") == "disabled":
-            return
-        animar_color(boton, "fg_color", boton.cget("fg_color"), base, duracion_ms)
-
-    boton.bind("<Enter>", entrar, add="+")
-    boton.bind("<Leave>", salir, add="+")
-
-
-def enfoque_suave(entry):
-    """El borde del campo se ilumina en azul al escribir en él."""
-    entry._invalido = False
-
-    def entrar(_e):
-        if not entry._invalido:
-            animar_color(entry, "border_color", BORDE, BORDE_FOCO, 180)
-
-    def salir(_e):
-        if not entry._invalido:
-            animar_color(entry, "border_color", BORDE_FOCO, BORDE, 180)
-
-    entry.bind("<FocusIn>", entrar, add="+")
-    entry.bind("<FocusOut>", salir, add="+")
-
-
-class Toast(ctk.CTkFrame):
-    """Notificación breve que entra deslizando desde abajo a la derecha y se retira sola."""
-    ESTILOS = {
-        "ok": ("#14532d", VERDE),
-        "info": ("#0c4a6e", CIAN),
-        "aviso": ("#78350f", AMBAR),
-        "error": ("#7f1d1d", ROJO),
-    }
-
-    def __init__(self, parent, texto: str, tipo: str = "info", duracion_ms: int = 2800):
-        fondo, acento = self.ESTILOS.get(tipo, self.ESTILOS["info"])
-        super().__init__(parent, fg_color=fondo, corner_radius=10, border_width=1, border_color=acento)
-        ctk.CTkLabel(
-            self,
-            text=texto,
-            text_color="#f8fafc",
-            font=ctk.CTkFont(size=12, weight="bold"),
-            wraplength=380,
-            justify="left"
-        ).pack(padx=16, pady=10)
-
-        self.place(relx=1.0, rely=1.0, x=-20, y=90, anchor="se")
-        self.tkraise()
-
-        animar(
-            self, 280,
-            lambda t: self.place_configure(y=int(90 - 110 * ease_out(t))),
-            al_terminar=lambda: self.after(duracion_ms, self._salir)
-        )
-
-    def _salir(self):
-        try:
-            if not self.winfo_exists():
-                return
-            animar(
-                self, 220,
-                lambda t: self.place_configure(y=int(-20 + 110 * t)),
-                al_terminar=self.destroy
-            )
-        except tk.TclError:
-            pass
-
-
-def tag_estado(estado) -> str:
-    texto = str(estado).strip().lower()
-    for clave in COLORES_ESTADO:
-        if texto.startswith(clave):
-            return f"e_{clave}"
-    return "e_otro"
 
 
 def traducir_error_amigable(err: Exception) -> str:
@@ -270,8 +55,8 @@ def traducir_error_amigable(err: Exception) -> str:
     if "invalid_grant" in texto or "Token has been expired" in texto:
         return (
             "Tu sesión de Google venció o fue revocada.\n\n"
-            "Solución: Borrá el archivo 'token_gmail.json' dentro de la carpeta 'perfil/' "
-            "y volvé a ejecutar para iniciar sesión nuevamente en el navegador."
+            "Solución: Volvé a ejecutar para renovar el inicio de sesión en el navegador "
+            "(o borrá 'token_gmail.json' dentro de 'perfil/' si el problema persiste)."
         )
 
     if isinstance(err, APIError) or "generativelanguage" in texto:
@@ -313,6 +98,31 @@ def traducir_error_amigable(err: Exception) -> str:
     return f"Ocurrió un inconveniente inesperado:\n{texto}"
 
 
+def parsear_score(valor: str) -> int | None:
+    """Extrae un puntaje entero (0-100) desde formatos como '85', '85%' o '85/100'."""
+    texto = str(valor or "").strip().replace("%", "")
+    if not texto:
+        return None
+    if "/" in texto:
+        texto = texto.split("/", 1)[0].strip()
+    texto = texto.replace(",", ".")
+    try:
+        return int(round(float(texto)))
+    except ValueError:
+        return None
+
+
+def estilo_por_score(score_num: int | None) -> tuple[str, str, str]:
+    """Devuelve (tag_treeview, bg_badge, fg_badge) según el rango del puntaje."""
+    if score_num is None:
+        return ("score_vacio", "#334155", "#cbd5e1")
+    if score_num >= 80:
+        return ("score_alto", "#14532d", "#bbf7d0")
+    if score_num >= 60:
+        return ("score_medio", "#1e3a5f", "#bfdbfe")
+    return ("score_bajo", "#5c2020", "#fecaca")
+
+
 class ColaLogsHandler(logging.Handler):
     """Captura los logs del motor en una cola segura para mostrarlos en la ventana sin congelarla."""
     def __init__(self, cola: queue.Queue):
@@ -328,7 +138,6 @@ class VentanaConfigurarPerfil(ctk.CTkToplevel):
     """Asistente visual para crear o editar la carpeta perfil/ sin tocar archivos manualmente."""
     def __init__(self, parent, on_guardado_callback):
         super().__init__(parent)
-        fade_in_ventana(self)
         self.title("Configurar mi perfil de búsqueda")
         self.geometry("640x720")
         self.resizable(False, True)
@@ -359,7 +168,6 @@ class VentanaConfigurarPerfil(ctk.CTkToplevel):
         self.entry_sheet_id = self._crear_campo(scroll, "ID de tu Google Sheet (el código largo de la URL):")
         self.entry_api_key = self._crear_campo(scroll, "API Key gratuita de Google Gemini (AIza...):", oculto=True)
 
-        # Fila compacta de parámetros numéricos y etiqueta
         fila_nums = ctk.CTkFrame(scroll, fg_color="transparent")
         fila_nums.pack(fill="x", pady=6)
 
@@ -381,10 +189,6 @@ class VentanaConfigurarPerfil(ctk.CTkToplevel):
         self.entry_limite = ctk.CTkEntry(col3)
         self.entry_limite.pack(fill="x")
 
-        for entry in (self.entry_label, self.entry_score, self.entry_limite):
-            enfoque_suave(entry)
-
-        # Perfil maestro
         ctk.CTkLabel(
             scroll,
             text="Perfil Maestro (experiencia real, estudios, habilidades y puestos a descartar):",
@@ -392,44 +196,39 @@ class VentanaConfigurarPerfil(ctk.CTkToplevel):
         ).pack(anchor="w", pady=(10, 4))
         self.txt_maestro = ctk.CTkTextbox(scroll, height=160)
         self.txt_maestro.pack(fill="x", pady=(0, 12))
-        self.txt_maestro._invalido = False
 
-        # Selectores de archivos (CV PDF y credentials.json)
-        frame_archivos = ctk.CTkFrame(scroll, fg_color=FONDO_PANEL, corner_radius=8)
+        frame_archivos = ctk.CTkFrame(scroll, fg_color="#1e293b", corner_radius=8)
         frame_archivos.pack(fill="x", pady=8)
 
         fila_cv = ctk.CTkFrame(frame_archivos, fg_color="transparent")
         fila_cv.pack(fill="x", padx=12, pady=8)
-        btn_cv = ctk.CTkButton(
+        ctk.CTkButton(
             fila_cv,
             text="Seleccionar CV (PDF)",
             width=170,
             command=self._elegir_cv
-        )
-        btn_cv.pack(side="left")
-        hover_suave(btn_cv, AZUL, AZUL_HOVER)
-        self.lbl_cv_estado = ctk.CTkLabel(fila_cv, text="Sin archivo seleccionado", text_color=TEXTO_SUAVE)
+        ).pack(side="left")
+        self.lbl_cv_estado = ctk.CTkLabel(fila_cv, text="Sin archivo seleccionado", text_color="#94a3b8")
         self.lbl_cv_estado.pack(side="left", padx=12)
 
         fila_creds = ctk.CTkFrame(frame_archivos, fg_color="transparent")
         fila_creds.pack(fill="x", padx=12, pady=(0, 8))
-        btn_creds = ctk.CTkButton(
+        ctk.CTkButton(
             fila_creds,
             text="Cargar credentials.json",
             width=170,
+            fg_color="#334155",
+            hover_color="#475569",
             command=self._elegir_creds
-        )
-        btn_creds.pack(side="left")
-        hover_suave(btn_creds, GRIS_BTN, GRIS_BTN_HOVER)
+        ).pack(side="left")
         creds_ok = os.path.exists(CREDENTIALS_FILE)
         self.lbl_creds_estado = ctk.CTkLabel(
             fila_creds,
             text="Ya configurado en carpeta raíz" if creds_ok else "Falta cargar credentials.json",
-            text_color=VERDE if creds_ok else AMBAR
+            text_color="#4ade80" if creds_ok else "#fbbf24"
         )
         self.lbl_creds_estado.pack(side="left", padx=12)
 
-        # Botones inferiores
         fila_btns = ctk.CTkFrame(self, fg_color="transparent")
         fila_btns.pack(fill="x", padx=20, pady=12)
         ctk.CTkButton(
@@ -439,58 +238,19 @@ class VentanaConfigurarPerfil(ctk.CTkToplevel):
             border_width=1,
             command=self.destroy
         ).pack(side="right", padx=(8, 0))
-        btn_guardar = ctk.CTkButton(
+        ctk.CTkButton(
             fila_btns,
             text="Guardar configuración",
+            fg_color="#16a34a",
+            hover_color="#15803d",
             command=self._guardar
-        )
-        btn_guardar.pack(side="right")
-        hover_suave(btn_guardar, VERDE_BTN, VERDE_BTN_HOVER)
-
-        # Mensaje de error en línea (reemplaza a los cuadros emergentes de validación)
-        self.lbl_error = ctk.CTkLabel(
-            fila_btns,
-            text="",
-            text_color=ROJO,
-            font=ctk.CTkFont(size=12),
-            wraplength=330,
-            justify="left",
-            anchor="w"
-        )
-        self.lbl_error.pack(side="left", fill="x", expand=True)
+        ).pack(side="right")
 
     def _crear_campo(self, parent, etiqueta: str, oculto: bool = False) -> ctk.CTkEntry:
         ctk.CTkLabel(parent, text=etiqueta, font=ctk.CTkFont(size=12)).pack(anchor="w", pady=(6, 2))
         entry = ctk.CTkEntry(parent, show="*" if oculto else "")
         entry.pack(fill="x")
-        enfoque_suave(entry)
         return entry
-
-    def _marcar_invalido(self, widget):
-        """Resalta en rojo un campo incompleto; vuelve a la normalidad apenas el usuario escribe."""
-        widget._invalido = True
-        if isinstance(widget, ctk.CTkTextbox):
-            widget.configure(border_width=2, border_color=ROJO)
-        else:
-            animar_color(widget, "border_color", BORDE, ROJO, 250)
-
-        def limpiar(_e=None):
-            if not getattr(widget, "_invalido", False):
-                return
-            widget._invalido = False
-            if isinstance(widget, ctk.CTkTextbox):
-                widget.configure(border_width=0)
-            else:
-                animar_color(widget, "border_color", ROJO, BORDE_FOCO, 250)
-
-        widget.bind("<Key>", limpiar, add="+")
-
-    def _mostrar_error(self, texto: str, invalidos=()):
-        self.lbl_error.configure(text=texto)
-        animar_color(self.lbl_error, "text_color", FONDO_APP, ROJO, 350)
-        for widget in invalidos:
-            self._marcar_invalido(widget)
-        sacudir_ventana(self)
 
     def _cargar_valores_existentes(self):
         ruta_json = os.path.join(CARPETA_PERFIL, "perfil.json")
@@ -524,8 +284,7 @@ class VentanaConfigurarPerfil(ctk.CTkToplevel):
                 self.txt_maestro.insert("1.0", f.read())
 
         if os.path.exists(ruta_cv):
-            self.lbl_cv_estado.configure(text="CV actual cargado (cv.pdf)")
-            animar_color(self.lbl_cv_estado, "text_color", TEXTO_SUAVE, VERDE, 400)
+            self.lbl_cv_estado.configure(text="CV actual cargado (cv.pdf)", text_color="#4ade80")
 
     def _elegir_cv(self):
         ruta = filedialog.askopenfilename(
@@ -534,8 +293,7 @@ class VentanaConfigurarPerfil(ctk.CTkToplevel):
         )
         if ruta:
             self.ruta_cv_seleccionado = ruta
-            self.lbl_cv_estado.configure(text=os.path.basename(ruta))
-            animar_color(self.lbl_cv_estado, "text_color", TEXTO_SUAVE, VERDE, 400)
+            self.lbl_cv_estado.configure(text=os.path.basename(ruta), text_color="#4ade80")
 
     def _elegir_creds(self):
         ruta = filedialog.askopenfilename(
@@ -544,8 +302,7 @@ class VentanaConfigurarPerfil(ctk.CTkToplevel):
         )
         if ruta:
             self.ruta_creds_seleccionado = ruta
-            self.lbl_creds_estado.configure(text=os.path.basename(ruta))
-            animar_color(self.lbl_creds_estado, "text_color", AMBAR, VERDE, 400)
+            self.lbl_creds_estado.configure(text=os.path.basename(ruta), text_color="#4ade80")
 
     def _guardar(self):
         nombre = self.entry_nombre.get().strip()
@@ -554,23 +311,13 @@ class VentanaConfigurarPerfil(ctk.CTkToplevel):
         modalidad = self.entry_modalidad.get().strip()
         sheet_id = self.entry_sheet_id.get().strip().split("/edit")[0]
         api_key = self.entry_api_key.get().strip()
-        maestro = self.txt_maestro.get("1.0", "end").strip()
+        maestro = self.txt_maestro.get("1.0", "end-1c").strip()
 
-        obligatorios = [
-            (self.entry_nombre, nombre),
-            (self.entry_puesto, puesto),
-            (self.entry_ubicacion, ubicacion),
-            (self.entry_sheet_id, sheet_id),
-            (self.entry_api_key, api_key),
-        ]
-        invalidos = [widget for widget, valor in obligatorios if not valor]
-        if len(maestro) < 30:
-            invalidos.append(self.txt_maestro)
-
-        if invalidos:
-            self._mostrar_error(
-                "Completá los campos marcados en rojo (el perfil maestro necesita al menos 30 caracteres).",
-                invalidos
+        if not all([nombre, puesto, ubicacion, sheet_id, api_key]) or len(maestro) < 30:
+            messagebox.showwarning(
+                "Campos incompletos",
+                "Completá todos los campos obligatorios y describí tu perfil maestro antes de guardar.",
+                parent=self
             )
             return
 
@@ -578,10 +325,7 @@ class VentanaConfigurarPerfil(ctk.CTkToplevel):
             score_min = int(self.entry_score.get().strip() or 60)
             limite_borr = int(self.entry_limite.get().strip() or 10)
         except ValueError:
-            self._mostrar_error(
-                "Score mínimo y borradores por día deben ser números.",
-                [self.entry_score, self.entry_limite]
-            )
+            messagebox.showwarning("Dato inválido", "Score mínimo y borradores por día deben ser números.", parent=self)
             return
 
         os.makedirs(CARPETA_PERFIL, exist_ok=True)
@@ -614,7 +358,7 @@ class VentanaConfigurarPerfil(ctk.CTkToplevel):
         if self.ruta_creds_seleccionado:
             shutil.copy2(self.ruta_creds_seleccionado, CREDENTIALS_FILE)
 
-        # El aviso de "perfil guardado" lo muestra la ventana principal como notificación animada
+        messagebox.showinfo("Perfil guardado", "Tu configuración se guardó correctamente.", parent=self)
         self.on_guardado()
         self.destroy()
 
@@ -625,50 +369,47 @@ class BuscadorEmpleoApp(ctk.CTk):
         super().__init__()
         ctk.set_appearance_mode("dark")
         ctk.set_default_color_theme("blue")
-        fade_in_ventana(self, 350)
 
         self.title("Buscador de Empleo Automatizado")
-        self.geometry("1040x720")
-        self.minsize(900, 620)
+        self.geometry("1280x780")
+        self.minsize(1060, 680)
 
         self.en_ejecucion = False
+        self.guardando_sheets = False
         self.cola_logs = queue.Queue()
-        self.links_por_item = {}
 
-        # Estado de animaciones
-        self._ia_mostrado = 0
-        self._total_mostrado = 0
-        self._prog_token = 0
-        self._reveal_token = 0
-        self._pulso_activo = False
-        self._pulso_token = 0
-        self._toast = None
-        self._n_lineas_log = 0
-        self._fila_hover = None
-        self._tags_base = {}
-        self._avisar_tabla = False
+        # Estado de datos y tabla
+        self.todas_ofertas: list[dict] = []
+        self.ofertas_por_row: dict[int, dict] = {}
+        self.oferta_seleccionada_row: int | None = None
+        self.carta_modificada = False
+        self._actualizando_tabla = False
+        self._cargando_detalle = False
+        self._job_feedback_copia = None
+
+        # Estado de ordenamiento de columnas
+        self.columna_orden: str | None = None
+        self.orden_desc = True
 
         # Conectar logger del motor a nuestra cola visual
         handler_gui = ColaLogsHandler(self.cola_logs)
         logger.addHandler(handler_gui)
 
         self._construir_interfaz()
+        self._limpiar_panel_detalle()
         self._refrescar_estado_perfil()
         self.after(100, self._procesar_cola_logs)
 
         # Cargar ofertas existentes en segundo plano al abrir si el perfil está listo
         self.after(400, self._cargar_tabla_asincrono)
 
-    # ------------------------------------------------------------------
-    # CONSTRUCCIÓN
-    # ------------------------------------------------------------------
     def _construir_interfaz(self):
         # --- BARRA SUPERIOR ---
-        top_bar = ctk.CTkFrame(self, corner_radius=10, fg_color=FONDO_PANEL)
-        top_bar.pack(fill="x", padx=16, pady=(14, 8))
+        top_bar = ctk.CTkFrame(self, corner_radius=10, fg_color="#1e293b")
+        top_bar.pack(fill="x", padx=16, pady=(12, 6))
 
         info_izq = ctk.CTkFrame(top_bar, fg_color="transparent")
-        info_izq.pack(side="left", padx=16, pady=12)
+        info_izq.pack(side="left", padx=16, pady=10)
 
         self.lbl_titulo_perfil = ctk.CTkLabel(
             info_izq,
@@ -681,51 +422,51 @@ class BuscadorEmpleoApp(ctk.CTk):
             info_izq,
             text="",
             font=ctk.CTkFont(size=12),
-            text_color=TEXTO_SUAVE
+            text_color="#94a3b8"
         )
         self.lbl_subtitulo_perfil.pack(anchor="w")
 
-        # Controles derechos de la barra superior
         controles_der = ctk.CTkFrame(top_bar, fg_color="transparent")
-        controles_der.pack(side="right", padx=16, pady=12)
+        controles_der.pack(side="right", padx=16, pady=10)
 
         self.lbl_contador_ia = ctk.CTkLabel(
             controles_der,
             text="Uso IA hoy: 0 llamadas",
             font=ctk.CTkFont(size=12, weight="bold"),
-            fg_color=FONDO_OSCURO,
+            fg_color="#0f172a",
             corner_radius=6,
             padx=10,
             pady=6
         )
         self.lbl_contador_ia.pack(side="left", padx=(0, 12))
 
-        btn_config = ctk.CTkButton(
+        ctk.CTkButton(
             controles_der,
             text="Configurar mi perfil",
             width=155,
+            fg_color="#334155",
+            hover_color="#475569",
             command=self._abrir_configuracion
-        )
-        btn_config.pack(side="left")
-        hover_suave(btn_config, GRIS_BTN, GRIS_BTN_HOVER)
+        ).pack(side="left")
 
         # --- PANEL DE ACCIÓN Y PROGRESO ---
-        panel_accion = ctk.CTkFrame(self, corner_radius=10, fg_color=FONDO_PANEL)
-        panel_accion.pack(fill="x", padx=16, pady=6)
+        panel_accion = ctk.CTkFrame(self, corner_radius=10, fg_color="#1e293b")
+        panel_accion.pack(fill="x", padx=16, pady=5)
 
         fila_controles = ctk.CTkFrame(panel_accion, fg_color="transparent")
-        fila_controles.pack(fill="x", padx=16, pady=(12, 8))
+        fila_controles.pack(fill="x", padx=16, pady=(10, 6))
 
         self.btn_ejecutar = ctk.CTkButton(
             fila_controles,
             text="▶  Ejecutar búsqueda",
             width=190,
-            height=38,
+            height=36,
             font=ctk.CTkFont(size=14, weight="bold"),
+            fg_color="#2563eb",
+            hover_color="#1d4ed8",
             command=self._iniciar_ejecucion
         )
         self.btn_ejecutar.pack(side="left")
-        hover_suave(self.btn_ejecutar, AZUL, AZUL_HOVER)
 
         self.var_dry_run = ctk.BooleanVar(value=False)
         self.switch_dry_run = ctk.CTkSwitch(
@@ -740,14 +481,14 @@ class BuscadorEmpleoApp(ctk.CTk):
             fila_controles,
             text="↻ Actualizar tabla",
             width=135,
-            command=lambda: self._cargar_tabla_asincrono(avisar=True)
+            fg_color="#334155",
+            hover_color="#475569",
+            command=self._cargar_tabla_asincrono
         )
         self.btn_refrescar_tabla.pack(side="right")
-        hover_suave(self.btn_refrescar_tabla, GRIS_BTN, GRIS_BTN_HOVER)
 
-        # Barra de progreso y estado actual
         fila_prog = ctk.CTkFrame(panel_accion, fg_color="transparent")
-        fila_prog.pack(fill="x", padx=16, pady=(0, 12))
+        fila_prog.pack(fill="x", padx=16, pady=(0, 10))
 
         self.lbl_estado_progreso = ctk.CTkLabel(
             fila_prog,
@@ -757,28 +498,88 @@ class BuscadorEmpleoApp(ctk.CTk):
         )
         self.lbl_estado_progreso.pack(anchor="w", pady=(0, 4))
 
-        self.barra_progreso = ctk.CTkProgressBar(fila_prog, height=10, progress_color=AZUL)
+        self.barra_progreso = ctk.CTkProgressBar(fila_prog, height=9)
         self.barra_progreso.set(0)
         self.barra_progreso.pack(fill="x")
 
-        # --- TABLA DE OFERTAS ---
-        panel_tabla = ctk.CTkFrame(self, corner_radius=10, fg_color=FONDO_PANEL)
-        panel_tabla.pack(fill="both", expand=True, padx=16, pady=6)
+        # --- PANEL CENTRAL DIVIDIDO (TABLA + PANEL LATERAL) ---
+        panel_central = ctk.CTkFrame(self, fg_color="transparent")
+        panel_central.pack(fill="both", expand=True, padx=16, pady=5)
+        panel_central.grid_columnconfigure(0, weight=1)
+        panel_central.grid_columnconfigure(1, weight=0, minsize=415)
+        panel_central.grid_rowconfigure(0, weight=1)
 
-        encabezado_tabla = ctk.CTkFrame(panel_tabla, fg_color="transparent")
-        encabezado_tabla.pack(fill="x", padx=14, pady=(10, 4))
+        # Izquierda: Filtros + Buscador + Tabla
+        panel_tabla = ctk.CTkFrame(panel_central, corner_radius=10, fg_color="#1e293b")
+        panel_tabla.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
+
+        # Barra de filtros y búsqueda
+        barra_filtros = ctk.CTkFrame(panel_tabla, fg_color="transparent")
+        barra_filtros.pack(fill="x", padx=12, pady=(10, 4))
 
         ctk.CTkLabel(
-            encabezado_tabla,
-            text="Ofertas recientes en Google Sheets (doble clic en una fila para abrir el aviso)",
-            font=ctk.CTkFont(size=13, weight="bold")
-        ).pack(side="left")
+            barra_filtros,
+            text="Estado:",
+            font=ctk.CTkFont(size=12, weight="bold"),
+            text_color="#cbd5e1"
+        ).pack(side="left", padx=(0, 6))
+
+        self.var_filtro_estado = tk.StringVar(value="Todos")
+        self.combo_estado = ctk.CTkOptionMenu(
+            barra_filtros,
+            values=OPCIONES_FILTRO_ESTADO,
+            variable=self.var_filtro_estado,
+            width=165,
+            fg_color="#0f172a",
+            button_color="#334155",
+            button_hover_color="#475569",
+            command=lambda _val: self._aplicar_filtros()
+        )
+        self.combo_estado.pack(side="left", padx=(0, 10))
+
+        self.entry_buscar = ctk.CTkEntry(
+            barra_filtros,
+            placeholder_text="Buscar por puesto, empresa, fuente, email o ID...",
+            fg_color="#0f172a",
+            border_color="#334155"
+        )
+        self.entry_buscar.pack(side="left", fill="x", expand=True, padx=(0, 8))
+        self.entry_buscar.bind("<KeyRelease>", lambda _e: self._aplicar_filtros())
+
+        ctk.CTkButton(
+            barra_filtros,
+            text="Limpiar",
+            width=70,
+            fg_color="#334155",
+            hover_color="#475569",
+            command=self._limpiar_filtros
+        ).pack(side="right")
+
+        # Sub-barra: leyenda de colores por score y contador de filas
+        barra_info_tabla = ctk.CTkFrame(panel_tabla, fg_color="transparent")
+        barra_info_tabla.pack(fill="x", padx=12, pady=(2, 4))
+
+        leyenda = ctk.CTkFrame(barra_info_tabla, fg_color="transparent")
+        leyenda.pack(side="left")
+
+        for texto_leg, color_leg in (
+            ("● 80+ Alta", "#4ade80"),
+            ("● 60–79 Media", "#60a5fa"),
+            ("● Menor a 60", "#f87171"),
+            ("● Sin score", "#94a3b8"),
+        ):
+            ctk.CTkLabel(
+                leyenda,
+                text=texto_leg,
+                font=ctk.CTkFont(size=11),
+                text_color=color_leg
+            ).pack(side="left", padx=(0, 10))
 
         self.lbl_total_filas = ctk.CTkLabel(
-            encabezado_tabla,
+            barra_info_tabla,
             text="0 ofertas",
-            font=ctk.CTkFont(size=12),
-            text_color=TEXTO_SUAVE
+            font=ctk.CTkFont(size=11),
+            text_color="#94a3b8"
         )
         self.lbl_total_filas.pack(side="right")
 
@@ -787,105 +588,267 @@ class BuscadorEmpleoApp(ctk.CTk):
         estilo.theme_use("clam")
         estilo.configure(
             "Dark.Treeview",
-            background=FONDO_OSCURO,
+            background="#0f172a",
             foreground="#f8fafc",
-            fieldbackground=FONDO_OSCURO,
+            fieldbackground="#0f172a",
             rowheight=28,
             borderwidth=0,
             font=("Segoe UI", 10)
         )
         estilo.configure(
             "Dark.Treeview.Heading",
-            background=GRIS_BTN,
+            background="#334155",
             foreground="#f8fafc",
             relief="flat",
             font=("Segoe UI", 10, "bold")
         )
-        estilo.map("Dark.Treeview", background=[("selected", AZUL)])
+        estilo.map(
+            "Dark.Treeview",
+            background=[("selected", "#2563eb")],
+            foreground=[("selected", "#ffffff")]
+        )
 
         cont_tree = ctk.CTkFrame(panel_tabla, fg_color="transparent")
-        cont_tree.pack(fill="both", expand=True, padx=14, pady=(0, 12))
+        cont_tree.pack(fill="both", expand=True, padx=12, pady=(0, 10))
 
         columnas = ("id", "puesto", "empresa", "score", "estado")
-        self.tabla = ttk.Treeview(cont_tree, columns=columnas, show="headings", style="Dark.Treeview")
-        self.tabla.heading("id", text="ID")
-        self.tabla.heading("puesto", text="Puesto")
-        self.tabla.heading("empresa", text="Empresa")
-        self.tabla.heading("score", text="Score")
-        self.tabla.heading("estado", text="Estado")
+        self.tabla = ttk.Treeview(
+            cont_tree,
+            columns=columnas,
+            show="headings",
+            selectmode="browse",
+            style="Dark.Treeview"
+        )
 
-        self.tabla.column("id", width=55, anchor="center")
-        self.tabla.column("puesto", width=390, anchor="w")
-        self.tabla.column("empresa", width=230, anchor="w")
-        self.tabla.column("score", width=80, anchor="center")
-        self.tabla.column("estado", width=155, anchor="center")
+        for col in columnas:
+            self.tabla.heading(
+                col,
+                text=ETIQUETAS_COLUMNAS[col],
+                command=lambda c=col: self._ordenar_por_columna(c)
+            )
 
-        # Tags: filas alternadas (fondo), color por estado (texto) y resaltado al pasar el mouse
-        self.tabla.tag_configure("par", background=FONDO_OSCURO)
-        self.tabla.tag_configure("impar", background="#131d33")
-        self.tabla.tag_configure("hover", background="#1e3a5f")
-        for clave, color in COLORES_ESTADO.items():
-            self.tabla.tag_configure(f"e_{clave}", foreground=color)
-        self.tabla.tag_configure("e_otro", foreground="#f8fafc")
+        self.tabla.column("id", width=50, minwidth=42, stretch=False, anchor="center")
+        self.tabla.column("puesto", width=290, minwidth=180, stretch=True, anchor="w")
+        self.tabla.column("empresa", width=180, minwidth=120, stretch=True, anchor="w")
+        self.tabla.column("score", width=68, minwidth=55, stretch=False, anchor="center")
+        self.tabla.column("estado", width=135, minwidth=110, stretch=False, anchor="center")
+
+        # Colores por rango de puntaje
+        self.tabla.tag_configure("score_alto", background="#123524", foreground="#bbf7d0")
+        self.tabla.tag_configure("score_medio", background="#172c4d", foreground="#bfdbfe")
+        self.tabla.tag_configure("score_bajo", background="#3f2222", foreground="#fecaca")
+        self.tabla.tag_configure("score_vacio", background="#0f172a", foreground="#cbd5e1")
 
         scroll_y = ttk.Scrollbar(cont_tree, orient="vertical", command=self.tabla.yview)
         self.tabla.configure(yscrollcommand=scroll_y.set)
 
         self.tabla.pack(side="left", fill="both", expand=True)
         scroll_y.pack(side="right", fill="y")
+
+        self.tabla.bind("<<TreeviewSelect>>", self._on_seleccionar_fila)
         self.tabla.bind("<Double-1>", self._abrir_link_seleccionado)
-        self.tabla.bind("<Motion>", self._on_hover_tabla)
-        self.tabla.bind("<Leave>", self._on_salir_tabla)
+
+        # Derecha: Panel lateral con detalle y carta editable
+        panel_detalle = ctk.CTkFrame(panel_central, corner_radius=10, fg_color="#1e293b", width=415)
+        panel_detalle.grid(row=0, column=1, sticky="nsew")
+        panel_detalle.grid_propagate(False)
+        panel_detalle.grid_columnconfigure(0, weight=1)
+        panel_detalle.grid_rowconfigure(3, weight=1)  # El área de la carta absorbe el alto libre
+
+        # Fila 0: Encabezado y metadatos
+        header_det = ctk.CTkFrame(panel_detalle, fg_color="transparent")
+        header_det.grid(row=0, column=0, sticky="ew", padx=14, pady=(12, 4))
+
+        self.lbl_det_puesto = ctk.CTkLabel(
+            header_det,
+            text="Seleccioná una oferta de la tabla",
+            font=ctk.CTkFont(size=14, weight="bold"),
+            justify="left",
+            anchor="w",
+            wraplength=382
+        )
+        self.lbl_det_puesto.pack(anchor="w", fill="x")
+
+        self.lbl_det_empresa = ctk.CTkLabel(
+            header_det,
+            text="Hacé clic en una fila para ver y editar su carta.",
+            font=ctk.CTkFont(size=12),
+            text_color="#94a3b8",
+            justify="left",
+            anchor="w",
+            wraplength=382
+        )
+        self.lbl_det_empresa.pack(anchor="w", fill="x", pady=(2, 6))
+
+        fila_badges = ctk.CTkFrame(header_det, fg_color="transparent")
+        fila_badges.pack(fill="x", pady=(0, 4))
+
+        self.lbl_det_score = ctk.CTkLabel(
+            fila_badges,
+            text="Score: -",
+            font=ctk.CTkFont(size=11, weight="bold"),
+            fg_color="#334155",
+            text_color="#cbd5e1",
+            corner_radius=6,
+            padx=8,
+            pady=3
+        )
+        self.lbl_det_score.pack(side="left", padx=(0, 6))
+
+        self.lbl_det_estado = ctk.CTkLabel(
+            fila_badges,
+            text="Estado: -",
+            font=ctk.CTkFont(size=11, weight="bold"),
+            fg_color="#0f172a",
+            text_color="#e2e8f0",
+            corner_radius=6,
+            padx=8,
+            pady=3
+        )
+        self.lbl_det_estado.pack(side="left", padx=(0, 6))
+
+        self.lbl_det_fecha_post = ctk.CTkLabel(
+            fila_badges,
+            text="",
+            font=ctk.CTkFont(size=11),
+            text_color="#94a3b8"
+        )
+        self.lbl_det_fecha_post.pack(side="left")
+
+        self.lbl_det_meta = ctk.CTkLabel(
+            header_det,
+            text="",
+            font=ctk.CTkFont(size=11),
+            text_color="#94a3b8",
+            justify="left",
+            anchor="w",
+            wraplength=382
+        )
+        self.lbl_det_meta.pack(anchor="w", fill="x")
+
+        # Fila 1: Nota de evaluación / seguimiento
+        self.lbl_det_seguimiento = ctk.CTkLabel(
+            panel_detalle,
+            text="",
+            font=ctk.CTkFont(size=11),
+            text_color="#cbd5e1",
+            fg_color="#0f172a",
+            corner_radius=6,
+            justify="left",
+            anchor="w",
+            wraplength=365,
+            padx=8,
+            pady=5
+        )
+        self.lbl_det_seguimiento.grid(row=1, column=0, sticky="ew", padx=14, pady=(2, 6))
+
+        # Fila 2: Título de carta + contador de palabras / cambios
+        barra_carta = ctk.CTkFrame(panel_detalle, fg_color="transparent")
+        barra_carta.grid(row=2, column=0, sticky="ew", padx=14, pady=(2, 3))
+
+        ctk.CTkLabel(
+            barra_carta,
+            text="Carta de presentación (editable)",
+            font=ctk.CTkFont(size=12, weight="bold"),
+            text_color="#e2e8f0"
+        ).pack(side="left")
+
+        self.lbl_det_carta_info = ctk.CTkLabel(
+            barra_carta,
+            text="0 palabras",
+            font=ctk.CTkFont(size=11),
+            text_color="#94a3b8"
+        )
+        self.lbl_det_carta_info.pack(side="right")
+
+        # Fila 3: Editor de carta
+        self.txt_carta = ctk.CTkTextbox(
+            panel_detalle,
+            wrap="word",
+            font=ctk.CTkFont(family="Segoe UI", size=12),
+            fg_color="#0f172a",
+            text_color="#f8fafc",
+            border_width=1,
+            border_color="#334155"
+        )
+        self.txt_carta.grid(row=3, column=0, sticky="nsew", padx=14, pady=(0, 8))
+        self.txt_carta.bind("<KeyRelease>", self._on_carta_editada)
+
+        # Fila 4: Botones de acción
+        panel_btns = ctk.CTkFrame(panel_detalle, fg_color="transparent")
+        panel_btns.grid(row=4, column=0, sticky="ew", padx=14, pady=(0, 12))
+        panel_btns.grid_columnconfigure(0, weight=1)
+        panel_btns.grid_columnconfigure(1, weight=1)
+
+        self.btn_copiar_carta = ctk.CTkButton(
+            panel_btns,
+            text="📋 Copiar carta",
+            height=34,
+            fg_color="#2563eb",
+            hover_color="#1d4ed8",
+            command=self._copiar_carta
+        )
+        self.btn_copiar_carta.grid(row=0, column=0, sticky="ew", padx=(0, 5), pady=(0, 6))
+
+        self.btn_abrir_aviso = ctk.CTkButton(
+            panel_btns,
+            text="↗ Abrir aviso",
+            height=34,
+            fg_color="#334155",
+            hover_color="#475569",
+            command=self._abrir_link_actual
+        )
+        self.btn_abrir_aviso.grid(row=0, column=1, sticky="ew", padx=(5, 0), pady=(0, 6))
+
+        self.btn_guardar_carta = ctk.CTkButton(
+            panel_btns,
+            text="💾 Guardar carta",
+            height=34,
+            fg_color="#475569",
+            hover_color="#64748b",
+            command=self._guardar_carta_actual
+        )
+        self.btn_guardar_carta.grid(row=1, column=0, sticky="ew", padx=(0, 5))
+
+        self.btn_marcar_postulada = ctk.CTkButton(
+            panel_btns,
+            text="✓ Marcar como Postulada",
+            height=34,
+            font=ctk.CTkFont(size=12, weight="bold"),
+            fg_color="#16a34a",
+            hover_color="#15803d",
+            command=self._marcar_postulada_actual
+        )
+        self.btn_marcar_postulada.grid(row=1, column=1, sticky="ew", padx=(5, 0))
 
         # --- CONSOLA DE LOGS EN VIVO ---
-        panel_log = ctk.CTkFrame(self, corner_radius=10, fg_color=FONDO_PANEL)
-        panel_log.pack(fill="x", padx=16, pady=(6, 14))
+        panel_log = ctk.CTkFrame(self, corner_radius=10, fg_color="#1e293b")
+        panel_log.pack(fill="x", padx=16, pady=(5, 12))
 
-        self.lbl_actividad = ctk.CTkLabel(
+        ctk.CTkLabel(
             panel_log,
-            text="●  Actividad en vivo",
+            text="Actividad en vivo",
             font=ctk.CTkFont(size=12, weight="bold"),
-            text_color=TEXTO_SUAVE
-        )
-        self.lbl_actividad.pack(anchor="w", padx=14, pady=(8, 2))
+            text_color="#94a3b8"
+        ).pack(anchor="w", padx=14, pady=(7, 2))
 
         self.txt_log = ctk.CTkTextbox(
             panel_log,
-            height=135,
+            height=115,
             font=ctk.CTkFont(family="Consolas", size=11),
-            fg_color=FONDO_OSCURO,
-            text_color=COLORES_LOG["info"]
+            fg_color="#0f172a",
+            text_color="#e2e8f0"
         )
-        self.txt_log.pack(fill="x", padx=14, pady=(0, 10))
+        self.txt_log.pack(fill="x", padx=14, pady=(0, 9))
         self.txt_log.configure(state="disabled")
 
-    # ------------------------------------------------------------------
-    # NOTIFICACIONES
-    # ------------------------------------------------------------------
-    def mostrar_toast(self, texto: str, tipo: str = "info"):
-        if self._toast is not None:
-            try:
-                self._toast.destroy()
-            except tk.TclError:
-                pass
-        self._toast = Toast(self, texto, tipo)
-
-    # ------------------------------------------------------------------
-    # ESTADO DEL PERFIL
-    # ------------------------------------------------------------------
     def _refrescar_estado_perfil(self):
         llamadas_hoy = obtener_uso_ia_hoy()
-        color_badge = AMBAR if llamadas_hoy >= LIMITE_REFERENCIA_IA_DIARIO else CIAN
-        self.lbl_contador_ia.configure(text_color=color_badge)
-        if llamadas_hoy != self._ia_mostrado:
-            animar_numero(
-                self.lbl_contador_ia, self._ia_mostrado, llamadas_hoy,
-                lambda n: f"Uso IA hoy: {n} llamadas"
-            )
-            animar_color(self.lbl_contador_ia, "fg_color", "#1d4ed8", FONDO_OSCURO, 700)
-            self._ia_mostrado = llamadas_hoy
-        else:
-            self.lbl_contador_ia.configure(text=f"Uso IA hoy: {llamadas_hoy} llamadas")
+        color_badge = "#fbbf24" if llamadas_hoy >= LIMITE_REFERENCIA_IA_DIARIO else "#38bdf8"
+        self.lbl_contador_ia.configure(
+            text=f"Uso IA hoy: {llamadas_hoy} llamadas",
+            text_color=color_badge
+        )
 
         try:
             perfil = cargar_perfil()
@@ -893,8 +856,6 @@ class BuscadorEmpleoApp(ctk.CTk):
             self.lbl_subtitulo_perfil.configure(
                 text=f"Objetivo: {perfil.puesto_buscado}  |  Score mín: {perfil.score_minimo}"
             )
-            animar_color(self.lbl_titulo_perfil, "text_color", FONDO_PANEL, TEXTO, 450)
-            animar_color(self.lbl_subtitulo_perfil, "text_color", FONDO_PANEL, TEXTO_SUAVE, 450)
             self.btn_ejecutar.configure(state="normal")
         except ErrorPerfil as e:
             self.lbl_titulo_perfil.configure(text="Perfil sin configurar o incompleto")
@@ -907,116 +868,23 @@ class BuscadorEmpleoApp(ctk.CTk):
     def _on_perfil_guardado(self):
         self._refrescar_estado_perfil()
         self._cargar_tabla_asincrono()
-        self.mostrar_toast("Perfil guardado correctamente", "ok")
 
-    # ------------------------------------------------------------------
-    # LOGS EN VIVO
-    # ------------------------------------------------------------------
     def _procesar_cola_logs(self):
-        lineas = []
-        while True:
-            try:
-                lineas.append(self.cola_logs.get_nowait())
-            except queue.Empty:
-                break
-
-        if lineas:
-            # Si llegan muchas líneas juntas no se anima cada una, para no recargar la interfaz
-            animar_lineas = len(lineas) <= 12
+        while not self.cola_logs.empty():
+            linea = self.cola_logs.get_nowait()
             self.txt_log.configure(state="normal")
-
-            for linea in lineas:
-                if "[ERROR]" in linea or "[CRITICAL]" in linea:
-                    base = COLORES_LOG["error"]
-                elif "[WARNING]" in linea:
-                    base = COLORES_LOG["warning"]
-                else:
-                    base = COLORES_LOG["info"]
-
-                tag = f"ln{self._n_lineas_log}"
-                self._n_lineas_log += 1
-                self.txt_log.tag_config(tag, foreground="#ffffff" if animar_lineas else base)
-                self.txt_log.insert("end", linea + "\n", tag)
-                if animar_lineas:
-                    self._desvanecer_linea(tag, base)
-
-            # Recorte para que el log no crezca sin límite
-            total = int(self.txt_log.index("end-1c").split(".")[0])
-            if total > 600:
-                self.txt_log.delete("1.0", f"{total - 500}.0")
-
+            self.txt_log.insert("end", linea + "\n")
             self.txt_log.see("end")
             self.txt_log.configure(state="disabled")
-
         self.after(100, self._procesar_cola_logs)
 
-    def _desvanecer_linea(self, tag: str, color_final: str):
-        """La línea nueva aparece resaltada en blanco y se asienta a su color."""
-        def paso(t):
-            self.txt_log.tag_config(tag, foreground=mezclar_color("#ffffff", color_final, ease_out(t)))
-        animar(self, 700, paso, intervalo=40)
-
-    # ------------------------------------------------------------------
-    # PROGRESO Y PULSO DE EJECUCIÓN
-    # ------------------------------------------------------------------
     def _actualizar_progreso_seguro(self, porcentaje: int, texto: str):
         self.after(0, lambda: self._aplicar_progreso(porcentaje, texto))
 
     def _aplicar_progreso(self, porcentaje: int, texto: str):
-        self._animar_barra_a(porcentaje / 100.0)
+        self.barra_progreso.set(porcentaje / 100.0)
         self.lbl_estado_progreso.configure(text=f"{texto} ({porcentaje}%)")
-        animar_color(self.lbl_estado_progreso, "text_color", "#ffffff", "#cbd5e1", 450)
 
-    def _animar_barra_a(self, objetivo: float, duracion_ms: int = 350):
-        """La barra se desliza suavemente hasta el nuevo valor en lugar de saltar."""
-        self._prog_token += 1
-        mi_token = self._prog_token
-        desde = self.barra_progreso.get()
-
-        def paso(t):
-            if mi_token != self._prog_token:
-                return
-            self.barra_progreso.set(desde + (objetivo - desde) * ease_out(t))
-
-        animar(self, duracion_ms, paso)
-
-    def _iniciar_pulso(self):
-        """Mientras corre la búsqueda: botón y barra respiran, puntos animados y luz de actividad."""
-        self._pulso_activo = True
-        self._pulso_token += 1
-        mi_token = self._pulso_token
-        inicio = time.perf_counter()
-        self.btn_ejecutar._tok_fg_color = getattr(self.btn_ejecutar, "_tok_fg_color", 0) + 1
-        estado = {"puntos": -1}
-
-        def tick():
-            if not self._pulso_activo or mi_token != self._pulso_token:
-                return
-            transcurrido = time.perf_counter() - inicio
-            onda = (math.sin(transcurrido * 3.2) + 1) / 2
-
-            self.btn_ejecutar.configure(fg_color=mezclar_color(AZUL, "#3b82f6", onda))
-            self.barra_progreso.configure(progress_color=mezclar_color(AZUL, CIAN, onda))
-            self.lbl_actividad.configure(text_color=mezclar_color("#475569", VERDE, onda))
-
-            puntos = int(transcurrido * 2.5) % 4
-            if puntos != estado["puntos"]:
-                estado["puntos"] = puntos
-                self.btn_ejecutar.configure(text="Ejecutando" + ("." * puntos).ljust(3, "\u00a0"))
-
-            self.after(50, tick)
-
-        tick()
-
-    def _detener_pulso(self):
-        self._pulso_activo = False
-        self._pulso_token += 1
-        self.lbl_actividad.configure(text_color=TEXTO_SUAVE)
-        self.btn_ejecutar.configure(fg_color=AZUL)
-
-    # ------------------------------------------------------------------
-    # EJECUCIÓN
-    # ------------------------------------------------------------------
     def _iniciar_ejecucion(self):
         if self.en_ejecucion:
             return
@@ -1028,11 +896,9 @@ class BuscadorEmpleoApp(ctk.CTk):
             return
 
         self.en_ejecucion = True
-        self.btn_ejecutar.configure(state="disabled", text="Ejecutando")
+        self.btn_ejecutar.configure(state="disabled", text="Ejecutando...")
         self.switch_dry_run.configure(state="disabled")
-        self.barra_progreso.configure(progress_color=AZUL)
-        self._animar_barra_a(0.02, 250)
-        self._iniciar_pulso()
+        self.barra_progreso.set(0.02)
 
         modo_simulacion = self.var_dry_run.get()
         hilo = threading.Thread(
@@ -1058,15 +924,8 @@ class BuscadorEmpleoApp(ctk.CTk):
 
     def _finalizar_ejecucion_ok(self, resumen: dict, dry_run: bool):
         self.en_ejecucion = False
-        self._detener_pulso()
         self.btn_ejecutar.configure(state="normal", text="▶  Ejecutar búsqueda")
         self.switch_dry_run.configure(state="normal")
-
-        # La barra se completa y se tiñe de verde antes de mostrar el resumen
-        self._animar_barra_a(1.0, 400)
-        animar_color(self.barra_progreso, "progress_color", AZUL, VERDE, 500)
-        self.lbl_estado_progreso.configure(text="Completado ✓")
-        animar_color(self.lbl_estado_progreso, "text_color", VERDE, "#cbd5e1", 2000)
         self._refrescar_estado_perfil()
 
         titulo = "Simulación completada" if dry_run else "Búsqueda completada"
@@ -1079,134 +938,474 @@ class BuscadorEmpleoApp(ctk.CTk):
             f"• Seguimientos (7 días): {resumen['seguimientos']}\n"
             f"• Consultas IA usadas en esta corrida: {resumen['llamadas_ia']}"
         )
-        self.after(600, lambda: messagebox.showinfo(titulo, detalle))
+        messagebox.showinfo(titulo, detalle)
 
     def _finalizar_ejecucion_error(self, mensaje_amigable: str):
         self.en_ejecucion = False
-        self._detener_pulso()
         self.btn_ejecutar.configure(state="normal", text="▶  Ejecutar búsqueda")
         self.switch_dry_run.configure(state="normal")
-        animar_color(self.barra_progreso, "progress_color", AZUL, ROJO, 400)
         self.lbl_estado_progreso.configure(text="Ejecución detenida por un error.")
-        animar_color(self.lbl_estado_progreso, "text_color", ROJO, "#cbd5e1", 2500)
-        self.after(350, lambda: messagebox.showerror("Atención", mensaje_amigable))
+        messagebox.showerror("Atención", mensaje_amigable)
 
-    # ------------------------------------------------------------------
-    # TABLA
-    # ------------------------------------------------------------------
-    def _cargar_tabla_asincrono(self, avisar: bool = False):
+    # --- CARGA, FILTROS, BÚSQUEDA Y ORDENAMIENTO ---
+
+    def _cargar_tabla_asincrono(self):
         try:
             perfil = cargar_perfil()
         except ErrorPerfil:
             return
-        self._avisar_tabla = avisar
-        self.btn_refrescar_tabla.configure(state="disabled", text="↻ Actualizando...")
         threading.Thread(target=self._cargar_tabla_directo, args=(perfil,), daemon=True).start()
 
     def _cargar_tabla_directo(self, perfil):
         try:
             creds = obtener_credenciales_google(perfil)
             sheets = GestorSheets(creds, perfil)
-            ofertas = sheets.obtener_ofertas_recientes(limite=100)
-            self.after(0, lambda: self._poblar_tabla(ofertas))
+            ofertas = sheets.obtener_ofertas_recientes(limite=500)
+            self.after(0, lambda: self._poblar_ofertas(ofertas))
         except Exception as e:
             logger.warning(f"No se pudo actualizar la tabla visual: {e}")
-            self.after(0, self._falla_carga_tabla)
 
-    def _restaurar_boton_tabla(self):
-        self.btn_refrescar_tabla.configure(
-            state="normal", text="↻ Actualizar tabla", fg_color=GRIS_BTN
-        )
+    def _poblar_ofertas(self, ofertas: list[dict]):
+        self.todas_ofertas = ofertas
+        self.ofertas_por_row = {of["row_num"]: of for of in ofertas}
+        self._aplicar_filtros(seleccionar_primera_si_falta=True)
 
-    def _falla_carga_tabla(self):
-        self._restaurar_boton_tabla()
-        if self._avisar_tabla:
-            self._avisar_tabla = False
-            self.mostrar_toast("No se pudo actualizar la tabla (ver actividad en vivo)", "error")
+    def _limpiar_filtros(self):
+        self.var_filtro_estado.set("Todos")
+        self.entry_buscar.delete(0, "end")
+        self._aplicar_filtros()
 
-    def _poblar_tabla(self, ofertas: list[dict]):
-        self._reveal_token += 1
-        token = self._reveal_token
-
-        for item in self.tabla.get_children():
-            self.tabla.delete(item)
-        self.links_por_item.clear()
-        self._tags_base.clear()
-        self._fila_hover = None
-
-        # El contador de filas "cuenta" hasta el total
-        animar_numero(
-            self.lbl_total_filas, self._total_mostrado, len(ofertas),
-            lambda n: f"{n} ofertas cargadas"
-        )
-        self._total_mostrado = len(ofertas)
-
-        # Las filas aparecen en tandas pequeñas para dar efecto de cascada
-        self._insertar_lote(ofertas, 0, token)
-
-    def _insertar_lote(self, ofertas: list[dict], inicio: int, token: int, tamano: int = 4):
-        if token != self._reveal_token:
-            return  # llegó una carga más nueva, esta se descarta
-
-        fin = min(inicio + tamano, len(ofertas))
-        for idx in range(inicio, fin):
-            of = ofertas[idx]
-            score_txt = f"{of['score']}%" if str(of["score"]).strip() else "-"
-            tags = (tag_estado(of["estado"]), "par" if idx % 2 == 0 else "impar")
-            item_id = self.tabla.insert(
-                "",
-                "end",
-                values=(of["id"], of["puesto"], of["empresa"], score_txt, of["estado"]),
-                tags=tags
-            )
-            self._tags_base[item_id] = tags
-            if of.get("link"):
-                self.links_por_item[item_id] = of["link"]
-
-        if fin < len(ofertas):
-            self.after(14, lambda: self._insertar_lote(ofertas, fin, token, tamano))
+    def _ordenar_por_columna(self, columna: str):
+        if self.columna_orden == columna:
+            self.orden_desc = not self.orden_desc
         else:
-            self._terminar_carga_tabla(len(ofertas))
+            self.columna_orden = columna
+            self.orden_desc = columna in ("score", "id")
+        self._aplicar_filtros()
 
-    def _terminar_carga_tabla(self, total: int):
-        self._restaurar_boton_tabla()
-        if self._avisar_tabla:
-            self._avisar_tabla = False
-            self.mostrar_toast(f"Tabla actualizada · {total} ofertas", "ok")
+    def _clave_orden(self, oferta: dict):
+        col = self.columna_orden
+        if col == "score":
+            num = parsear_score(oferta.get("score", ""))
+            return (0 if num is not None else 1, num if num is not None else -1)
+        if col == "id":
+            raw = str(oferta.get("id", "")).strip()
+            if raw.isdigit():
+                return (0, int(raw))
+            return (1, raw.lower())
+        return str(oferta.get(col, "")).strip().lower()
 
-    def _on_hover_tabla(self, evento):
-        fila = self.tabla.identify_row(evento.y)
-        if fila == self._fila_hover:
-            return
-        self._quitar_hover()
-        if fila and fila in self._tags_base:
-            self.tabla.item(fila, tags=(self._tags_base[fila][0], "hover"))
-            self._fila_hover = fila
-            # El fondo resaltado entra con una transición corta
-            animar(
-                self, 130,
-                lambda t: self.tabla.tag_configure(
-                    "hover", background=mezclar_color("#131d33", "#1e3a5f", ease_out(t))
+    def _aplicar_filtros(
+        self,
+        seleccionar_row: int | None = None,
+        seleccionar_primera_si_falta: bool = False
+    ):
+        filtro_estado = self.var_filtro_estado.get().strip().lower()
+        query = self.entry_buscar.get().strip().lower()
+
+        filtradas = []
+        for of in self.todas_ofertas:
+            if filtro_estado != "todos":
+                if of.get("estado", "").strip().lower() != filtro_estado:
+                    continue
+
+            if query:
+                bolsa = " ".join([
+                    of.get("id", ""),
+                    of.get("puesto", ""),
+                    of.get("empresa", ""),
+                    of.get("fuente", ""),
+                    of.get("email", ""),
+                    of.get("estado", ""),
+                ]).lower()
+                if query not in bolsa:
+                    continue
+
+            filtradas.append(of)
+
+        if self.columna_orden:
+            filtradas.sort(key=self._clave_orden, reverse=self.orden_desc)
+
+        for col in ETIQUETAS_COLUMNAS:
+            base = ETIQUETAS_COLUMNAS[col]
+            if col == self.columna_orden:
+                flecha = " ▼" if self.orden_desc else " ▲"
+                self.tabla.heading(col, text=f"{base}{flecha}")
+            else:
+                self.tabla.heading(col, text=base)
+
+        self._actualizando_tabla = True
+        try:
+            for item in self.tabla.get_children():
+                self.tabla.delete(item)
+
+            for of in filtradas:
+                score_num = parsear_score(of.get("score", ""))
+                tag, _, _ = estilo_por_score(score_num)
+                score_txt = f"{score_num}%" if score_num is not None else "-"
+                self.tabla.insert(
+                    "",
+                    "end",
+                    iid=str(of["row_num"]),
+                    values=(of["id"], of["puesto"], of["empresa"], score_txt, of["estado"]),
+                    tags=(tag,)
                 )
+        finally:
+            self._actualizando_tabla = False
+
+        total = len(self.todas_ofertas)
+        visibles = len(filtradas)
+        if filtro_estado != "todos" or query:
+            self.lbl_total_filas.configure(text=f"Mostrando {visibles} de {total} ofertas")
+        else:
+            self.lbl_total_filas.configure(text=f"{total} ofertas cargadas")
+
+        hijos = self.tabla.get_children()
+        if not hijos:
+            if not self.carta_modificada:
+                self._limpiar_panel_detalle()
+            return
+
+        if seleccionar_row is not None and str(seleccionar_row) in hijos:
+            self._seleccionar_iid(str(seleccionar_row))
+            return
+
+        if (
+            self.oferta_seleccionada_row is not None
+            and str(self.oferta_seleccionada_row) in hijos
+        ):
+            self._actualizando_tabla = True
+            try:
+                self.tabla.selection_set(str(self.oferta_seleccionada_row))
+            finally:
+                self._actualizando_tabla = False
+            if not self.carta_modificada:
+                self._mostrar_oferta_en_panel(self.oferta_seleccionada_row)
+            return
+
+        if seleccionar_primera_si_falta or not self.carta_modificada:
+            self._seleccionar_iid(hijos[0])
+
+    def _seleccionar_iid(self, iid: str):
+        self._actualizando_tabla = True
+        try:
+            self.tabla.selection_set(iid)
+            self.tabla.see(iid)
+        finally:
+            self._actualizando_tabla = False
+        self._mostrar_oferta_en_panel(int(iid))
+
+    # --- PANEL LATERAL DE DETALLE Y ACCIONES ---
+
+    def _on_seleccionar_fila(self, _event):
+        if self._actualizando_tabla:
+            return
+        seleccion = self.tabla.selection()
+        if not seleccion:
+            return
+
+        nuevo_row = int(seleccion[0])
+        if nuevo_row == self.oferta_seleccionada_row:
+            return
+
+        if self.carta_modificada and self.oferta_seleccionada_row is not None:
+            guardar = messagebox.askyesno(
+                "Cambios sin guardar",
+                "Modificaste la carta de la oferta anterior.\n"
+                "¿Querés guardarla en Google Sheets antes de cambiar?"
             )
-        self.tabla.configure(cursor="hand2" if fila else "")
+            if guardar:
+                texto_anterior = self.txt_carta.get("1.0", "end-1c")
+                self._guardar_carta_asincrono(self.oferta_seleccionada_row, texto_anterior)
 
-    def _quitar_hover(self):
-        if self._fila_hover and self.tabla.exists(self._fila_hover):
-            self.tabla.item(self._fila_hover, tags=self._tags_base.get(self._fila_hover, ()))
-        self._fila_hover = None
+        self._mostrar_oferta_en_panel(nuevo_row)
 
-    def _on_salir_tabla(self, _evento):
-        self._quitar_hover()
-        self.tabla.configure(cursor="")
+    def _limpiar_panel_detalle(self):
+        self.oferta_seleccionada_row = None
+        self.carta_modificada = False
+
+        self.lbl_det_puesto.configure(text="Seleccioná una oferta de la tabla")
+        self.lbl_det_empresa.configure(text="Hacé clic en una fila para ver y editar su carta.")
+        self.lbl_det_score.configure(text="Score: -", fg_color="#334155", text_color="#cbd5e1")
+        self.lbl_det_estado.configure(text="Estado: -")
+        self.lbl_det_fecha_post.configure(text="")
+        self.lbl_det_meta.configure(text="")
+        self.lbl_det_seguimiento.configure(text="")
+        self.lbl_det_seguimiento.grid_remove()
+
+        self._cargando_detalle = True
+        self.txt_carta.configure(state="normal")
+        self.txt_carta.delete("1.0", "end")
+        self.txt_carta.configure(state="disabled")
+        self._cargando_detalle = False
+        self.lbl_det_carta_info.configure(text="0 palabras", text_color="#94a3b8")
+
+        self.btn_copiar_carta.configure(state="disabled", text="📋 Copiar carta", fg_color="#2563eb")
+        self.btn_abrir_aviso.configure(state="disabled")
+        self.btn_guardar_carta.configure(state="disabled")
+        self.btn_marcar_postulada.configure(
+            state="disabled",
+            text="✓ Marcar como Postulada",
+            fg_color="#16a34a"
+        )
+
+    def _mostrar_oferta_en_panel(self, row_num: int):
+        oferta = self.ofertas_por_row.get(row_num)
+        if not oferta:
+            self._limpiar_panel_detalle()
+            return
+
+        self.oferta_seleccionada_row = row_num
+        self.carta_modificada = False
+
+        puesto = oferta.get("puesto") or "(Sin título)"
+        empresa = oferta.get("empresa") or "(Empresa no especificada)"
+        self.lbl_det_puesto.configure(text=puesto)
+        self.lbl_det_empresa.configure(text=empresa)
+
+        score_num = parsear_score(oferta.get("score", ""))
+        _, badge_bg, badge_fg = estilo_por_score(score_num)
+        score_txt = f"Score: {score_num}%" if score_num is not None else "Score: -"
+        self.lbl_det_score.configure(text=score_txt, fg_color=badge_bg, text_color=badge_fg)
+
+        estado = oferta.get("estado") or "Sin estado"
+        self.lbl_det_estado.configure(text=estado)
+
+        fecha_post = oferta.get("fecha_postulacion", "").strip()
+        self.lbl_det_fecha_post.configure(
+            text=f"Postulada: {fecha_post}" if fecha_post else ""
+        )
+
+        fuente = oferta.get("fuente") or "Sin fuente"
+        fecha_aviso = oferta.get("fecha") or "-"
+        email = oferta.get("email", "").strip()
+        canal = f"Email: {email}" if email else "Canal: Portal externo"
+        self.lbl_det_meta.configure(text=f"{fuente}  •  {fecha_aviso}  •  {canal}")
+
+        seguimiento = oferta.get("seguimiento", "").strip()
+        if seguimiento:
+            texto_seg = seguimiento if len(seguimiento) <= 220 else seguimiento[:217] + "..."
+            self.lbl_det_seguimiento.configure(text=texto_seg)
+            self.lbl_det_seguimiento.grid()
+        else:
+            self.lbl_det_seguimiento.configure(text="")
+            self.lbl_det_seguimiento.grid_remove()
+
+        self._cargando_detalle = True
+        self.txt_carta.configure(state="normal")
+        self.txt_carta.delete("1.0", "end")
+        self.txt_carta.insert("1.0", oferta.get("carta", ""))
+        self._cargando_detalle = False
+        self._actualizar_info_carta()
+
+        tiene_link = bool(oferta.get("link", "").strip())
+        self.btn_abrir_aviso.configure(state="normal" if tiene_link else "disabled")
+        self.btn_copiar_carta.configure(state="normal", text="📋 Copiar carta", fg_color="#2563eb")
+        self._actualizar_botones_sheets(estado)
+
+    def _actualizar_botones_sheets(self, estado: str):
+        if self.guardando_sheets or self.oferta_seleccionada_row is None:
+            self.btn_guardar_carta.configure(state="disabled")
+            self.btn_marcar_postulada.configure(state="disabled")
+            return
+
+        self.btn_guardar_carta.configure(state="normal")
+        if estado.strip().lower() == "postulada":
+            self.btn_marcar_postulada.configure(
+                state="normal",
+                text="✓ Actualizar Postulada",
+                fg_color="#334155",
+                hover_color="#475569"
+            )
+        else:
+            self.btn_marcar_postulada.configure(
+                state="normal",
+                text="✓ Marcar como Postulada",
+                fg_color="#16a34a",
+                hover_color="#15803d"
+            )
+
+    def _on_carta_editada(self, _event=None):
+        if self._cargando_detalle or self.oferta_seleccionada_row is None:
+            return
+        oferta = self.ofertas_por_row.get(self.oferta_seleccionada_row)
+        if not oferta:
+            return
+        actual = self.txt_carta.get("1.0", "end-1c")
+        self.carta_modificada = actual != oferta.get("carta", "")
+        self._actualizar_info_carta()
+
+    def _actualizar_info_carta(self):
+        texto = self.txt_carta.get("1.0", "end-1c").strip()
+        palabras = len(texto.split()) if texto else 0
+        if self.carta_modificada:
+            self.lbl_det_carta_info.configure(
+                text=f"{palabras} palabras • sin guardar",
+                text_color="#fbbf24"
+            )
+        else:
+            self.lbl_det_carta_info.configure(
+                text=f"{palabras} palabras",
+                text_color="#94a3b8"
+            )
+
+    def _copiar_carta(self):
+        if self.oferta_seleccionada_row is None:
+            return
+        texto = self.txt_carta.get("1.0", "end-1c").strip()
+        if not texto:
+            self.lbl_estado_progreso.configure(text="Esta oferta todavía no tiene una carta redactada para copiar.")
+            return
+
+        self.clipboard_clear()
+        self.clipboard_append(texto)
+        self.update_idletasks()
+
+        if self._job_feedback_copia is not None:
+            self.after_cancel(self._job_feedback_copia)
+        self.btn_copiar_carta.configure(text="✓ ¡Copiada!", fg_color="#15803d")
+        self._job_feedback_copia = self.after(1600, self._restaurar_btn_copiar)
+
+    def _restaurar_btn_copiar(self):
+        self._job_feedback_copia = None
+        if self.oferta_seleccionada_row is not None:
+            self.btn_copiar_carta.configure(text="📋 Copiar carta", fg_color="#2563eb")
+
+    def _abrir_link_actual(self):
+        if self.oferta_seleccionada_row is None:
+            return
+        oferta = self.ofertas_por_row.get(self.oferta_seleccionada_row)
+        if oferta and oferta.get("link"):
+            webbrowser.open(oferta["link"])
 
     def _abrir_link_seleccionado(self, _event):
         seleccion = self.tabla.selection()
         if not seleccion:
             return
-        link = self.links_por_item.get(seleccion[0])
-        if link:
-            webbrowser.open(link)
+        oferta = self.ofertas_por_row.get(int(seleccion[0]))
+        if oferta and oferta.get("link"):
+            webbrowser.open(oferta["link"])
+
+    def _guardar_carta_actual(self):
+        if self.guardando_sheets or self.oferta_seleccionada_row is None:
+            return
+        carta = self.txt_carta.get("1.0", "end-1c")
+        self._guardar_carta_asincrono(self.oferta_seleccionada_row, carta)
+
+    def _guardar_carta_asincrono(self, row_num: int, carta: str):
+        try:
+            perfil = cargar_perfil()
+        except ErrorPerfil as e:
+            messagebox.showerror("Configuración incompleta", traducir_error_amigable(e))
+            return
+
+        self.guardando_sheets = True
+        self.btn_guardar_carta.configure(state="disabled", text="Guardando...")
+        self.btn_marcar_postulada.configure(state="disabled")
+        self.lbl_estado_progreso.configure(text=f"Guardando carta en la fila {row_num} de Google Sheets...")
+
+        def worker():
+            try:
+                creds = obtener_credenciales_google(perfil)
+                sheets = GestorSheets(creds, perfil)
+                sheets.guardar_carta(row_num, carta)
+                self.after(0, lambda: self._finalizar_guardado_carta_ok(row_num, carta))
+            except Exception as err:
+                msg = traducir_error_amigable(err)
+                logger.error(f"Error al guardar carta en fila {row_num}: {err}")
+                self.after(0, lambda: self._finalizar_operacion_sheets_error(msg))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _finalizar_guardado_carta_ok(self, row_num: int, carta: str):
+        self.guardando_sheets = False
+        self.btn_guardar_carta.configure(text="💾 Guardar carta")
+
+        oferta = self.ofertas_por_row.get(row_num)
+        if oferta:
+            oferta["carta"] = carta
+
+        if self.oferta_seleccionada_row == row_num:
+            self.carta_modificada = False
+            self._actualizar_info_carta()
+            estado_actual = oferta.get("estado", "") if oferta else ""
+            self._actualizar_botones_sheets(estado_actual)
+
+        id_oferta = oferta.get("id", row_num) if oferta else row_num
+        self.lbl_estado_progreso.configure(text=f"Carta guardada en Google Sheets (Oferta #{id_oferta}).")
+
+    def _marcar_postulada_actual(self):
+        if self.guardando_sheets or self.oferta_seleccionada_row is None:
+            return
+        row_num = self.oferta_seleccionada_row
+        oferta = self.ofertas_por_row.get(row_num)
+        if not oferta:
+            return
+
+        if oferta.get("estado", "").strip().lower() == "postulada":
+            confirmar = messagebox.askyesno(
+                "Oferta ya postulada",
+                f"Esta oferta ya figura como Postulada ({oferta.get('fecha_postulacion', '-')}).\n"
+                "¿Querés actualizar su fecha de postulación a hoy y guardar la carta actual?"
+            )
+            if not confirmar:
+                return
+
+        try:
+            perfil = cargar_perfil()
+        except ErrorPerfil as e:
+            messagebox.showerror("Configuración incompleta", traducir_error_amigable(e))
+            return
+
+        carta = self.txt_carta.get("1.0", "end-1c")
+        self.guardando_sheets = True
+        self.btn_guardar_carta.configure(state="disabled")
+        self.btn_marcar_postulada.configure(state="disabled", text="Actualizando...")
+        self.lbl_estado_progreso.configure(text=f"Marcando oferta #{oferta.get('id', row_num)} como Postulada...")
+
+        def worker():
+            try:
+                creds = obtener_credenciales_google(perfil)
+                sheets = GestorSheets(creds, perfil)
+                fecha_guardada = sheets.marcar_como_postulada(row_num, carta=carta)
+                self.after(
+                    0,
+                    lambda: self._finalizar_postulacion_ok(row_num, carta, fecha_guardada)
+                )
+            except Exception as err:
+                msg = traducir_error_amigable(err)
+                logger.error(f"Error al marcar fila {row_num} como Postulada: {err}")
+                self.after(0, lambda: self._finalizar_operacion_sheets_error(msg))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _finalizar_postulacion_ok(self, row_num: int, carta: str, fecha_guardada: str):
+        self.guardando_sheets = False
+        self.btn_guardar_carta.configure(text="💾 Guardar carta")
+
+        oferta = self.ofertas_por_row.get(row_num)
+        if oferta:
+            oferta["estado"] = "Postulada"
+            oferta["fecha_postulacion"] = fecha_guardada
+            oferta["carta"] = carta
+
+        if self.oferta_seleccionada_row == row_num:
+            self.carta_modificada = False
+
+        id_oferta = oferta.get("id", row_num) if oferta else row_num
+        self.lbl_estado_progreso.configure(
+            text=f"Oferta #{id_oferta} marcada como Postulada ({fecha_guardada})."
+        )
+        self._aplicar_filtros(seleccionar_primera_si_falta=True)
+
+    def _finalizar_operacion_sheets_error(self, mensaje_amigable: str):
+        self.guardando_sheets = False
+        self.btn_guardar_carta.configure(text="💾 Guardar carta")
+        oferta = self.ofertas_por_row.get(self.oferta_seleccionada_row) if self.oferta_seleccionada_row else None
+        estado_actual = oferta.get("estado", "") if oferta else ""
+        self._actualizar_botones_sheets(estado_actual)
+        self.lbl_estado_progreso.configure(text="No se pudieron guardar los cambios en Google Sheets.")
+        messagebox.showerror("Error al actualizar Sheets", mensaje_amigable)
 
 
 if __name__ == "__main__":
